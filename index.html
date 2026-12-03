@@ -28,11 +28,15 @@ button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .tip .tm{color:var(--mut)}
 input[type=number]{width:60px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 6px;font:inherit}
 .scroll{overflow-x:auto}
-table{border-collapse:collapse;width:100%;min-width:640px}
-th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+table{border-collapse:collapse;width:100%;table-layout:fixed}
+th,td{padding:8px 6px;text-align:right;border-bottom:1px solid var(--line)}
 th:first-child,td:first-child{text-align:left}
 th{color:var(--mut);font-weight:600;font-size:.85rem}
-td.t{color:var(--mut);font-size:.85rem}
+td.t{color:var(--mut);font-size:calc(1em - 2pt);white-space:nowrap}
+th{vertical-align:bottom}
+th:first-child{width:190px}
+td:first-child{white-space:nowrap}
+tr.all td:first-child{white-space:normal}
 tr.off td{opacity:.4}
 tr.all td{font-weight:700}
 input[type=checkbox]{margin-right:8px;accent-color:var(--acc);vertical-align:middle}
@@ -180,18 +184,26 @@ function floorN(ts, v, n) {
 }
 const calcFloor = () => pairs.forEach(p => p.fl = floorN(p.ts, p.v, N));
 const sg = x => (x >= 0 ? '+' : '') + x.toFixed(3);
+const short = ts => { const d = new Date(ts * 1000).toISOString(); return `${d.slice(8, 10)}/${d.slice(5, 7)} ${d.slice(11, 16)}`; };
+// red (negative) ↔ green (positive); saturates at ±3 so anything beyond shares the boundary colour
+const shade = v => { const t = Math.max(-1, Math.min(1, v / 3)); return t >= 0 ? `rgba(5,150,105,${(t * .5).toFixed(2)})` : `rgba(225,29,72,${(-t * .5).toFixed(2)})`; };
 const COLS = [
-  {id: 'avg',  tog: 'Average', h: () => 'Average', c: p => sg(p.s / p.n)},
-  {id: 'max',  tog: 'Max',     h: () => 'Max',     c: p => sg(p.max)},
-  {id: 'maxT', tog: 'Max at',  h: () => 'Max at',  t: 1, c: p => fmt(p.maxT, 'hour')},
-  {id: 'min',  tog: 'Min',     h: () => 'Min',     c: p => sg(p.min)},
-  {id: 'minT', tog: 'Min at',  h: () => 'Min at',  t: 1, c: p => fmt(p.minT, 'hour')},
-  {id: 'fl',   tog: 'Highest N-candle low', h: () => `Highest ${N}-candle low`, c: p => p.fl ? sg(p.fl.val) : 'n/a'},
-  {id: 'flT',  tog: 'Low at',  h: () => 'Low at',  t: 1, c: p => p.fl ? fmt(p.fl.t, 'hour') : '', title: p => p.fl ? `window ${fmt(p.fl.from, 'hour')} → ${fmt(p.fl.to, 'hour')}` : ''},
-  {id: 'last', tog: 'Last',    h: () => 'Last',    c: p => p.v ? sg(p.v[p.v.length - 1]) : ''},
-  {id: 'lastT',tog: 'Last at', h: () => 'Last at', t: 1, c: p => p.ts ? fmt(p.ts[p.ts.length - 1], 'hour') : ''},
+  {id: 'avg',  tog: 'Average', h: () => 'Average', v: p => p.s / p.n},
+  {id: 'max',  tog: 'Max',     h: () => 'Max',     v: p => p.max},
+  {id: 'maxT', tog: 'Max at',  h: () => 'Max at',  ts: p => p.maxT},
+  {id: 'min',  tog: 'Min',     h: () => 'Min',     v: p => p.min},
+  {id: 'minT', tog: 'Min at',  h: () => 'Min at',  ts: p => p.minT},
+  {id: 'fl',   tog: 'Highest N-candle low', h: () => `Highest ${N}-candle low`, v: p => p.fl ? p.fl.val : null},
+  {id: 'flT',  tog: 'Low at',  h: () => 'Low at',  ts: p => p.fl ? p.fl.t : undefined, title: p => p.fl ? `lowest candle ${fmt(p.fl.t, 'hour')} · window ${fmt(p.fl.from, 'hour')} → ${fmt(p.fl.to, 'hour')}` : ''},
+  {id: 'last', tog: 'Last',    h: () => 'Last',    v: p => p.v ? p.v[p.v.length - 1] : undefined},
+  {id: 'lastT',tog: 'Last at', h: () => 'Last at', ts: p => p.ts ? p.ts[p.ts.length - 1] : undefined},
   {id: 'n',    tog: 'Obs.',    h: () => 'Obs.',    c: p => p.n.toLocaleString()},
 ];
+function cell(c, p) {
+  if (c.v) { const x = c.v(p); return x === undefined ? '<td></td>' : x === null ? '<td class="t">n/a</td>' : `<td style="background:${shade(x)}">${sg(x)}</td>`; }
+  if (c.ts) { const x = c.ts(p); if (x === undefined) return '<td></td>'; const tt = c.title ? c.title(p) : fmt(x, 'hour'); return `<td class="t" title="${tt}">${short(x)}</td>`; }
+  return `<td>${c.c(p)}</td>`;
+}
 let colOn = new Set(COLS.map(c => c.id));
 function colChips() {
   const box = $('colchips'); box.innerHTML = '<small>Columns:</small>';
@@ -203,7 +215,6 @@ function colChips() {
 }
 function table() {
   const cols = COLS.filter(c => colOn.has(c.id)), comb = {...mk(), fl: null};
-  const cell = (c, p) => `<td class="${c.t ? 't' : ''}" ${c.title && c.title(p) ? `title="${c.title(p)}"` : ''}>${c.c(p)}</td>`;
   let rows = '';
   pairs.forEach((p, i) => {
     const on = pairOn.has(i), ok = p.n > 0;
@@ -212,6 +223,7 @@ function table() {
       + (ok ? cols.map(c => cell(c, p)).join('') : `<td colspan="${Math.max(cols.length, 1)}" class="t">no overlapping bars</td>`) + '</tr>';
   });
   const tot = comb.n ? `<tr class="all"><td>Selected pairs combined</td>${cols.map(c => cell(c, comb)).join('')}</tr>` : '';
+  $('stats').style.minWidth = (190 + cols.length * 96) + 'px';
   $('stats').innerHTML = `<tr><th>Pair</th>${cols.map(c => `<th>${c.h()}</th>`).join('')}</tr>` + rows + tot;
 }
 </script>
