@@ -52,16 +52,29 @@ for key, name, dt, close in cur:
 out = {"contracts": contracts}
 print(f"Wrote {n} bars across {len(contracts)} contracts: {', '.join(contracts)}")
 
+def load_old_vix():
+    try:
+        return json.load(open("data.json")).get("vix")
+    except Exception:
+        return None
+
+old = load_old_vix()
 try:
     start = min(c["t"][0] for c in contracts.values())
-    out["vix"] = fetch_vix(start)
-    print(f"VIX: {len(out['vix']['t'])} hourly bars")
+    new = fetch_vix(start)
+    if old and old.get("tz") == new["tz"]:
+        # Merge: keep bars that Yahoo no longer serves, let fresh bars win on overlap.
+        merged = dict(zip(old["t"], old["c"]))
+        merged.update(zip(new["t"], new["c"]))
+        ts = sorted(merged)
+        new = {"t": ts, "c": [merged[t] for t in ts], "tz": new["tz"]}
+    elif old:
+        print(f"VIX_TZ changed ({old.get('tz')} -> {new['tz']}); old VIX history dropped.")
+    out["vix"] = new
+    print(f"VIX: {len(new['t'])} hourly bars total")
 except Exception as e:
     print("VIX fetch failed:", e)
-    try:  # keep the previous VIX data rather than dropping it
-        old = json.load(open("data.json")).get("vix")
-        if old: out["vix"] = old; print("Kept previous VIX data")
-    except Exception:
-        pass
+    if old:
+        out["vix"] = old; print("Kept previous VIX data")
 
 json.dump(out, open("data.json", "w"), separators=(",", ":"))
