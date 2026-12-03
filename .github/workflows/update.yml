@@ -15,6 +15,7 @@ jobs:
       - run: python export_data.py
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          VIX_TZ: Europe/Warsaw  # timezone of your contract timestamps
       - run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
