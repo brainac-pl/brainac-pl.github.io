@@ -22,7 +22,11 @@ button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .chip i{width:10px;height:10px;border-radius:50%;display:inline-block}
 .chip.off{opacity:.4;text-decoration:line-through}
 .mini{padding:3px 10px;font-size:.85rem}
-#chart{height:560px}
+#chart{height:540px}
+.tip{min-height:2.8em;display:flex;flex-wrap:wrap;gap:2px 14px;justify-content:flex-end;align-items:center;font-size:.85rem;margin-bottom:4px}
+.tip i{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:4px}
+.tip .tm{color:var(--mut)}
+input[type=number]{width:60px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 6px;font:inherit}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;min-width:640px}
 th,td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -47,13 +51,15 @@ small{color:var(--mut)}
     <small>Drag to zoom · scroll wheel to zoom · shift‑drag to pan · double‑click to reset</small>
   </div>
   <div class="chips" id="chips"></div>
+  <div class="tip" id="tip"><span class="tm">Hover over the chart to read values</span></div>
   <div id="chart"></div>
 </div>
 
 <div class="card">
   <h2 style="margin:0 0 4px;font-size:1.1rem">Rolling spread by contract pair</h2>
-  <p class="sub" style="margin:0 0 12px">Later contract close minus earlier contract close, using hourly bars where both contracts have a close at the same timestamp (independent of the chart resolution). Positive = contango.</p>
-  <div class="bar"><button class="mini" id="p-all">All pairs</button><button class="mini" id="p-none">No pairs</button></div>
+  <p class="sub" style="margin:0 0 12px">Later contract close minus earlier contract close, using hourly bars where both contracts have a close at the same timestamp (independent of the chart resolution). Positive = contango. <b>Highest N-candle low</b>: for every run of N consecutive matched candles take the lowest spread, then report the highest of those lows, so a single bad tick can't set it; the time shown is that lowest candle (hover for the window).</p>
+  <div class="bar"><button class="mini" id="p-all">All pairs</button><button class="mini" id="p-none">No pairs</button><label><small>Window</small> <input type="number" id="win" min="2" value="10"> <small>candles</small></label></div>
+  <div class="chips" id="colchips"></div>
   <div class="scroll"><table id="stats"></table></div>
 </div>
 </main>
@@ -63,45 +69,43 @@ const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 const fg = dark ? '#e8eaee' : '#1a1d23', grid = dark ? '#262b35' : '#e3e6eb';
 const PAL = ['#4f46e5','#e11d48','#059669','#d97706','#0ea5e9','#9333ea','#65a30d','#db2777','#0891b2','#ea580c','#64748b','#14b8a6'];
-let C = {}, keys = [], mode = 'contract', res = 'hour', cache = {}, chartOn = new Set(), pairs = [], pairOn = new Set();
+let C = {}, V = null, vixOn = true, N = 10, hooked = false, vcache = {}, keys = [], mode = 'contract', res = 'hour', cache = {}, chartOn = new Set(), pairs = [], pairOn = new Set();
 const color = k => PAL[keys.indexOf(k) % PAL.length];
 const fmt = (ts, r) => { const s = new Date(ts * 1000).toISOString(); return r === 'day' ? s.slice(0, 10) : s.slice(0, 16).replace('T', ' '); };
 
 fetch('data.json').then(r => r.json()).then(d => {
-  C = d.contracts; keys = Object.keys(C).sort();
+  C = d.contracts; V = d.vix || null; keys = Object.keys(C).sort();
   chartOn = new Set(keys);
   pairs = keys.slice(0, -1).map((a, i) => pairStat(a, keys[i + 1]));
   pairOn = new Set(pairs.map((_, i) => i));
+  calcFloor();
   const total = keys.reduce((s, k) => s + C[k].t.length, 0);
   const t0 = Math.min(...keys.map(k => C[k].t[0])), t1 = Math.max(...keys.map(k => C[k].t.at(-1)));
-  $('meta').textContent = `${total.toLocaleString()} hourly bars · ${keys.length} contracts · ${fmt(t0, 'day')} → ${fmt(t1, 'day')}`;
+  $('meta').textContent = `${total.toLocaleString()} hourly bars · ${keys.length} contracts · ${fmt(t0, 'day')} → ${fmt(t1, 'day')}` + (V ? ` · VIX: ${V.t.length.toLocaleString()} bars` : ' · no VIX data');
+  $('win').onchange = e => { N = Math.max(2, parseInt(e.target.value) || 10); e.target.value = N; calcFloor(); table(); };
   $('m-contract').onclick = () => setMode('contract'); $('m-pos').onclick = () => setMode('pos');
   $('r-hour').onclick = () => setRes('hour'); $('r-day').onclick = () => setRes('day');
   $('p-all').onclick = () => { pairOn = new Set(pairs.map((_, i) => i)); table(); };
   $('p-none').onclick = () => { pairOn.clear(); table(); };
   $('stats').addEventListener('change', e => { const i = +e.target.dataset.i; e.target.checked ? pairOn.add(i) : pairOn.delete(i); table(); });
-  chips(); draw(); table();
+  chips(); draw(); colChips(); table();
 }).catch(e => $('meta').textContent = 'Could not load data.json: ' + e);
 
 /* ---------- chart ---------- */
-function series(r) {
-  if (cache[r]) return cache[r];
-  const out = {};
-  for (const k of keys) {
-    const {t, c} = C[k];
-    let T = t, V = c;
-    if (r === 'day') {
-      T = []; V = [];
-      for (let i = 0; i < t.length; i++) {
-        const d = Math.floor(t[i] / 86400);
-        if (T.length && Math.floor(T[T.length - 1] / 86400) === d) { T[T.length - 1] = t[i]; V[V.length - 1] = c[i]; }
-        else { T.push(t[i]); V.push(c[i]); }
-      }
+function thin(t, c, r) {
+  let T = t, W = c;
+  if (r === 'day') {
+    T = []; W = [];
+    for (let i = 0; i < t.length; i++) {
+      const d = Math.floor(t[i] / 86400);
+      if (T.length && Math.floor(T[T.length - 1] / 86400) === d) { T[T.length - 1] = t[i]; W[W.length - 1] = c[i]; }
+      else { T.push(t[i]); W.push(c[i]); }
     }
-    out[k] = {t: T, c: V, x: T.map(v => fmt(v, r))};
   }
-  return cache[r] = out;
+  return {t: T, c: W, x: T.map(v => fmt(v, r))};
 }
+function series(r) { return cache[r] ||= Object.fromEntries(keys.map(k => [k, thin(C[k].t, C[k].c, r)])); }
+const vseries = r => vcache[r] ||= thin(V.t, V.c, r);
 function ranked(r) { // ts -> closes of contracts present, ordered by expiry
   const S = series(r), m = new Map();
   for (const k of keys) { const s = S[k]; for (let i = 0; i < s.t.length; i++) { let a = m.get(s.t[i]); if (!a) m.set(s.t[i], a = []); a.push(s.c[i]); } }
@@ -111,65 +115,104 @@ function setMode(m) { mode = m; $('m-contract').classList.toggle('on', m === 'co
 function setRes(r) { res = r; $('r-hour').classList.toggle('on', r === 'hour'); $('r-day').classList.toggle('on', r === 'day'); draw(); }
 
 function chips() {
-  const box = $('chips'); box.style.display = mode === 'contract' ? 'flex' : 'none';
-  box.innerHTML = '';
+  const box = $('chips'); box.innerHTML = '';
   const mini = (txt, fn) => { const b = document.createElement('button'); b.className = 'mini'; b.textContent = txt; b.onclick = fn; box.appendChild(b); };
-  mini('All', () => { chartOn = new Set(keys); chips(); draw(); });
-  mini('None', () => { chartOn.clear(); chips(); draw(); });
-  for (const k of keys) {
-    const b = document.createElement('button');
-    b.className = 'chip' + (chartOn.has(k) ? '' : ' off'); b.title = C[k].name;
-    b.innerHTML = `<i style="background:${color(k)}"></i>${k}`;
-    b.onclick = () => { chartOn.has(k) ? chartOn.delete(k) : chartOn.add(k); chips(); draw(); };
-    box.appendChild(b);
+  const chip = (label, col, on, title, fn) => { const b = document.createElement('button'); b.className = 'chip' + (on ? '' : ' off'); b.title = title;
+    b.innerHTML = `<i style="background:${col}"></i>${label}`; b.onclick = fn; box.appendChild(b); };
+  if (mode === 'contract') {
+    mini('All', () => { chartOn = new Set(keys); chips(); draw(); });
+    mini('None', () => { chartOn.clear(); chips(); draw(); });
+    for (const k of keys) chip(k, color(k), chartOn.has(k), C[k].name, () => { chartOn.has(k) ? chartOn.delete(k) : chartOn.add(k); chips(); draw(); });
   }
+  if (V) chip('VIX index', fg, vixOn, 'Hourly VIX index', () => { vixOn = !vixOn; chips(); draw(); });
 }
 
 function draw() {
   const S = series(res), traces = [];
   if (mode === 'contract') {
     for (const k of keys) if (chartOn.has(k))
-      traces.push({x: S[k].x, y: S[k].c, name: k, text: C[k].name, type: 'scattergl', mode: 'lines', line: {width: 1.3, color: color(k)},
-        hovertemplate: '%{text}: %{y:.2f}<extra></extra>'});
+      traces.push({x: S[k].x, y: S[k].c, name: k, type: 'scattergl', mode: 'lines', line: {width: 1.3, color: color(k)}, hoverinfo: 'none'});
   } else {
     const pos = [];
     for (const [t, a] of [...ranked(res).entries()].sort((a, b) => a[0] - b[0])) a.forEach((v, i) => { (pos[i] ||= {x: [], y: []}); pos[i].x.push(fmt(t, res)); pos[i].y.push(v); });
-    pos.forEach((p, i) => traces.push({...p, name: 'M' + (i + 1), type: 'scattergl', mode: 'lines', line: {width: 1.3, color: PAL[i % PAL.length]}, hovertemplate: 'M' + (i + 1) + ': %{y:.2f}<extra></extra>'}));
+    pos.forEach((p, i) => traces.push({...p, name: 'M' + (i + 1), type: 'scattergl', mode: 'lines', line: {width: 1.3, color: PAL[i % PAL.length]}, hoverinfo: 'none'}));
+  }
+  if (V && vixOn) {
+    const v = vseries(res);
+    traces.push({x: v.x, y: v.c, name: 'VIX', type: 'scattergl', mode: 'lines', line: {width: 1.6, color: fg, dash: 'dot'}, hoverinfo: 'none'});
   }
   Plotly.react('chart', traces, {
-    margin: {t: 10, r: mode === 'pos' ? 70 : 10, b: 30, l: 50}, hovermode: 'x unified', dragmode: 'zoom', uirevision: 'keep',
+    margin: {t: 10, r: mode === 'pos' ? 70 : 10, b: 30, l: 50}, hovermode: 'x', dragmode: 'zoom', uirevision: 'keep',
     paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: {color: fg},
-    xaxis: {gridcolor: grid, rangeslider: {visible: true, thickness: .08},
+    xaxis: {gridcolor: grid, showspikes: true, spikemode: 'across', spikesnap: 'cursor', spikethickness: 1, spikedash: 'dot', spikecolor: '#888', rangeslider: {visible: true, thickness: .08},
       rangeselector: {buttons: [{count: 7, label: '1w', step: 'day', stepmode: 'backward'}, {count: 1, label: '1m', step: 'month', stepmode: 'backward'},
         {count: 6, label: '6m', step: 'month', stepmode: 'backward'}, {step: 'all'}], bgcolor: 'rgba(128,128,128,.15)'}},
     yaxis: {gridcolor: grid, title: 'Close'},
     showlegend: mode === 'pos', legend: {orientation: 'v', x: 1.01, y: 1, xanchor: 'left'}
   }, {scrollZoom: true, responsive: true, displaylogo: false});
+  if (!hooked) { hooked = true;
+    $('chart').on('plotly_hover', e => { const p = e.points;
+      $('tip').innerHTML = `<span class="tm">${p[0].x}</span>` + p.map(q => `<span><i style="background:${q.data.line.color}"></i>${q.data.name} <b>${q.y.toFixed(2)}</b></span>`).join(''); });
+  }
 }
 
 /* ---------- rolling pair stats (hourly, matched timestamps) ---------- */
 const mk = () => ({s: 0, n: 0, max: -Infinity, min: Infinity, maxT: 0, minT: 0});
 const upd = (o, v, t) => { o.s += v; o.n++; if (v > o.max) { o.max = v; o.maxT = t; } if (v < o.min) { o.min = v; o.minT = t; } };
 function pairStat(a, b) {
-  const A = C[a], B = C[b], o = mk(); let i = 0, j = 0;
+  const A = C[a], B = C[b], o = mk(); let i = 0, j = 0; const ts = [], v = [];
   while (i < A.t.length && j < B.t.length) {
-    if (A.t[i] === B.t[j]) { upd(o, Math.round((B.c[j] - A.c[i]) * 1000) / 1000, A.t[i]); i++; j++; }
+    if (A.t[i] === B.t[j]) { const d = Math.round((B.c[j] - A.c[i]) * 1000) / 1000; upd(o, d, A.t[i]); ts.push(A.t[i]); v.push(d); i++; j++; }
     else if (A.t[i] < B.t[j]) i++; else j++;
   }
-  return {a, b, ...o};
+  return {a, b, ...o, ts, v};
+}
+// highest value of the rolling N-candle minimum (and when that minimum occurred)
+function floorN(ts, v, n) {
+  if (v.length < n) return null;
+  const dq = []; let best = -Infinity, bi = 0, bs = 0;
+  for (let i = 0; i < v.length; i++) {
+    while (dq.length && v[dq[dq.length - 1]] > v[i]) dq.pop();
+    dq.push(i); if (dq[0] <= i - n) dq.shift();
+    if (i >= n - 1 && v[dq[0]] > best) { best = v[dq[0]]; bi = dq[0]; bs = i - n + 1; }
+  }
+  return {val: best, t: ts[bi], from: ts[bs], to: ts[bs + n - 1]};
+}
+const calcFloor = () => pairs.forEach(p => p.fl = floorN(p.ts, p.v, N));
+const sg = x => (x >= 0 ? '+' : '') + x.toFixed(3);
+const COLS = [
+  {id: 'avg',  tog: 'Average', h: () => 'Average', c: p => sg(p.s / p.n)},
+  {id: 'max',  tog: 'Max',     h: () => 'Max',     c: p => sg(p.max)},
+  {id: 'maxT', tog: 'Max at',  h: () => 'Max at',  t: 1, c: p => fmt(p.maxT, 'hour')},
+  {id: 'min',  tog: 'Min',     h: () => 'Min',     c: p => sg(p.min)},
+  {id: 'minT', tog: 'Min at',  h: () => 'Min at',  t: 1, c: p => fmt(p.minT, 'hour')},
+  {id: 'fl',   tog: 'Highest N-candle low', h: () => `Highest ${N}-candle low`, c: p => p.fl ? sg(p.fl.val) : 'n/a'},
+  {id: 'flT',  tog: 'Low at',  h: () => 'Low at',  t: 1, c: p => p.fl ? fmt(p.fl.t, 'hour') : '', title: p => p.fl ? `window ${fmt(p.fl.from, 'hour')} → ${fmt(p.fl.to, 'hour')}` : ''},
+  {id: 'last', tog: 'Last',    h: () => 'Last',    c: p => p.v ? sg(p.v[p.v.length - 1]) : ''},
+  {id: 'lastT',tog: 'Last at', h: () => 'Last at', t: 1, c: p => p.ts ? fmt(p.ts[p.ts.length - 1], 'hour') : ''},
+  {id: 'n',    tog: 'Obs.',    h: () => 'Obs.',    c: p => p.n.toLocaleString()},
+];
+let colOn = new Set(COLS.map(c => c.id));
+function colChips() {
+  const box = $('colchips'); box.innerHTML = '<small>Columns:</small>';
+  for (const c of COLS) {
+    const b = document.createElement('button'); b.className = 'chip' + (colOn.has(c.id) ? '' : ' off'); b.textContent = c.tog;
+    b.onclick = () => { colOn.has(c.id) ? colOn.delete(c.id) : colOn.add(c.id); colChips(); table(); };
+    box.appendChild(b);
+  }
 }
 function table() {
-  const f = x => (x >= 0 ? '+' : '') + x.toFixed(3), comb = mk();
+  const cols = COLS.filter(c => colOn.has(c.id)), comb = {...mk(), fl: null};
+  const cell = (c, p) => `<td class="${c.t ? 't' : ''}" ${c.title && c.title(p) ? `title="${c.title(p)}"` : ''}>${c.c(p)}</td>`;
   let rows = '';
   pairs.forEach((p, i) => {
     const on = pairOn.has(i), ok = p.n > 0;
-    if (on && ok) { comb.s += p.s; comb.n += p.n; if (p.max > comb.max) { comb.max = p.max; comb.maxT = p.maxT; } if (p.min < comb.min) { comb.min = p.min; comb.minT = p.minT; } }
+    if (on && ok) { comb.s += p.s; comb.n += p.n; if (p.max > comb.max) { comb.max = p.max; comb.maxT = p.maxT; } if (p.min < comb.min) { comb.min = p.min; comb.minT = p.minT; } if (p.fl && (!comb.fl || p.fl.val > comb.fl.val)) comb.fl = p.fl; }
     rows += `<tr class="${on ? '' : 'off'}"><td><label><input type="checkbox" data-i="${i}" ${on ? 'checked' : ''}>${p.a} → ${p.b}</label></td>`
-      + (ok ? `<td>${f(p.s / p.n)}</td><td>${f(p.max)}</td><td class="t">${fmt(p.maxT, 'hour')}</td><td>${f(p.min)}</td><td class="t">${fmt(p.minT, 'hour')}</td><td>${p.n.toLocaleString()}</td>`
-            : '<td colspan="6" class="t">no overlapping bars</td>') + '</tr>';
+      + (ok ? cols.map(c => cell(c, p)).join('') : `<td colspan="${Math.max(cols.length, 1)}" class="t">no overlapping bars</td>`) + '</tr>';
   });
-  const tot = comb.n ? `<tr class="all"><td>Selected pairs combined</td><td>${f(comb.s / comb.n)}</td><td>${f(comb.max)}</td><td class="t">${fmt(comb.maxT, 'hour')}</td><td>${f(comb.min)}</td><td class="t">${fmt(comb.minT, 'hour')}</td><td>${comb.n.toLocaleString()}</td></tr>` : '';
-  $('stats').innerHTML = '<tr><th>Pair</th><th>Average</th><th>Max</th><th>Max at</th><th>Min</th><th>Min at</th><th>Obs.</th></tr>' + rows + tot;
+  const tot = comb.n ? `<tr class="all"><td>Selected pairs combined</td>${cols.map(c => cell(c, comb)).join('')}</tr>` : '';
+  $('stats').innerHTML = `<tr><th>Pair</th>${cols.map(c => `<th>${c.h()}</th>`).join('')}</tr>` + rows + tot;
 }
 </script>
 </body>
