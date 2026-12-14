@@ -157,6 +157,35 @@ function draw() {
   if (!hooked) { hooked = true;
     $('chart').on('plotly_hover', e => { const p = e.points;
       $('tip').innerHTML = `<span class="tm">${p[0].x}</span>` + p.map(q => `<span><i style="background:${q.data.line.color}"></i>${q.data.name} <b>${q.y.toFixed(2)}</b></span>`).join(''); });
+    // Recalculate the Y range from the data visible in the current X window.
+    $('chart').on('plotly_relayout', ev => {
+      if (ev['yaxis.range[0]'] !== undefined || ev['yaxis.autorange'] === true) return;
+      const xa = $('chart')._fullLayout && $('chart')._fullLayout.xaxis;
+      if (!xa) return;
+      let lo, hi;
+      if (ev['xaxis.range[0]'] !== undefined && ev['xaxis.range[1]'] !== undefined) {
+        lo = Date.parse(ev['xaxis.range[0]']);
+        hi = Date.parse(ev['xaxis.range[1]']);
+      } else if (ev['xaxis.autorange'] === true) {
+        lo = -Infinity; hi = Infinity;
+      } else {
+        return;
+      }
+      if (!Number.isFinite(lo) && lo !== -Infinity) return;
+      if (!Number.isFinite(hi) && hi !== Infinity) return;
+      const vals = [];
+      for (const tr of $('chart').data) {
+        for (let i = 0; i < tr.x.length; i++) {
+          const x = Date.parse(tr.x[i]);
+          const y = tr.y[i];
+          if (x >= lo && x <= hi && Number.isFinite(y)) vals.push(y);
+        }
+      }
+      if (!vals.length) return;
+      let ymin = Math.min(...vals), ymax = Math.max(...vals);
+      const pad = (ymax - ymin) * 0.06 || Math.max(Math.abs(ymin) * 0.01, 0.1);
+      Plotly.relayout('chart', {'yaxis.range': [ymin - pad, ymax + pad], 'yaxis.autorange': false});
+    });
   }
 }
 
@@ -223,8 +252,25 @@ function table() {
       + (ok ? cols.map(c => cell(c, p)).join('') : `<td colspan="${Math.max(cols.length, 1)}" class="t">no overlapping bars</td>`) + '</tr>';
   });
   const tot = comb.n ? `<tr class="all"><td>Selected pairs combined</td>${cols.map(c => cell(c, comb)).join('')}</tr>` : '';
+  // Arithmetic mean of each numeric statistic across the selected, valid pairs.
+  // Timestamp columns have no useful arithmetic mean, so they are left blank.
+  const selected = pairs.filter((p, i) => pairOn.has(i) && p.n > 0);
+  const meanCells = cols.map(c => {
+    if (c.v) {
+      const values = selected.map(p => c.v(p)).filter(x => x !== undefined && x !== null && Number.isFinite(x));
+      if (!values.length) return '<td></td>';
+      const mean = values.reduce((a, b) => a + b, 0) / values.length;
+      return `<td style="background:${shade(mean)}">${sg(mean)}</td>`;
+    }
+    if (c.id === 'n') {
+      const mean = selected.reduce((sum, p) => sum + p.n, 0) / selected.length;
+      return selected.length ? `<td>${mean.toFixed(1)}</td>` : '<td></td>';
+    }
+    return '<td></td>';
+  }).join('');
+  const avg = selected.length ? `<tr class="all"><td>Average across pairs</td>${meanCells}</tr>` : '';
   $('stats').style.minWidth = (190 + cols.length * 96) + 'px';
-  $('stats').innerHTML = `<tr><th>Pair</th>${cols.map(c => `<th>${c.h()}</th>`).join('')}</tr>` + rows + tot;
+  $('stats').innerHTML = `<tr><th>Pair</th>${cols.map(c => `<th>${c.h()}</th>`).join('')}</tr>` + rows + tot + avg;
 }
 </script>
 </body>
