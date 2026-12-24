@@ -155,7 +155,10 @@ function draw() {
     showlegend: mode === 'pos', legend: {orientation: 'v', x: 1.01, y: 1, xanchor: 'left'}
   }, {scrollZoom: true, responsive: true, displaylogo: false});
   if (!hooked) { hooked = true;
-    $('chart').on('plotly_hover', e => { const p = e.points;
+        $('chart').on('plotly_hover', e => { const p = [...e.points].sort((a, b) => {
+      const rank = name => name === 'VIX' ? Infinity : mode === 'pos' ? Number(name.slice(1)) : keys.indexOf(name);
+      return rank(a.data.name) - rank(b.data.name);
+    });
       $('tip').innerHTML = `<span class="tm">${p[0].x}</span>` + p.map(q => `<span><i style="background:${q.data.line.color}"></i>${q.data.name} <b>${q.y.toFixed(2)}</b></span>`).join(''); });
     // Recalculate the Y range from the data visible in the current X window.
     $('chart').on('plotly_relayout', ev => {
